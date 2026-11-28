@@ -44,13 +44,13 @@ databricks = ["databricks-sdk"]
 
 [project.urls]
 Homepage = "https://www.gofigr.io"
-Documentation = "https://gofigr.io/docs/gofigr-python/2.3.4/"
+Documentation = "https://gofigr.io/docs/gofigr-python/2.3.5/"
 
 [project.scripts]
 gfconfig = "gofigr.gfconfig:main"
 
 [tool.bumpver]
-current_version = "2.3.4"
+current_version = "2.3.5"
 version_pattern = "MAJOR.MINOR.PATCH"
 commit_message = "Bump version {old_version} -> {new_version}"
 commit = true
@@ -82,7 +82,8 @@ ignore = ["W002"]
 # NOTE: [project].version is dynamic (read from version.txt at build time),
 # so only the docs URL needs patching here.
 "pyproject.toml" = [
-    'gofigr-python/{version}/'
+    'gofigr-python/{version}/',
+    'current_version = "{version}"',
 ]
 
 "version.txt" = [
