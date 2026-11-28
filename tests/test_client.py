@@ -295,11 +295,22 @@ class TestUsers(TestCase):
     def test_user_profile(self):
         gf = make_gf()
         info = gf.user_info()
-        info.user_profile = {'ui_data': {}}
-        gf.update_user_info(info)
 
-        info = gf.user_info()
-        self.assertEqual(info.user_profile['ui_data'], {})
+        # The server merges ui_data RFC 7386 style: keys in the patch overwrite,
+        # a null value deletes the key, and absent keys are left untouched. The
+        # test account may carry unrelated keys, so only assert on our own.
+        test_keys = ['hello', 'foo', 'baz']
+
+        def _reset():
+            info.user_profile = {'ui_data': {key: None for key in test_keys}}
+            gf.update_user_info(info)
+
+        _reset()
+        self.addCleanup(_reset)
+
+        baseline = gf.user_info().user_profile['ui_data']
+        for key in test_keys:
+            self.assertNotIn(key, baseline)
 
         info.user_profile = {'ui_data': {'hello': 'world', 'foo': 'bar', 'baz': [1, 2, 3]}}
         gf.update_user_info(info)
@@ -308,12 +319,24 @@ class TestUsers(TestCase):
         self.assertEqual(info.user_profile['ui_data']['foo'], 'bar')
         self.assertListEqual(info.user_profile['ui_data']['baz'], [1, 2, 3])
 
+        # Absent keys survive the merge; present keys are overwritten
         info.user_profile = {'ui_data': {'foo': 'barz', 'baz': [3, 2, 1]}}
+        gf.update_user_info(info)
+        info = gf.user_info()
+        self.assertEqual(info.user_profile['ui_data']['hello'], 'world')
+        self.assertEqual(info.user_profile['ui_data']['foo'], 'barz')
+        self.assertListEqual(info.user_profile['ui_data']['baz'], [3, 2, 1])
+
+        # null deletes a key
+        info.user_profile = {'ui_data': {'hello': None}}
         gf.update_user_info(info)
         info = gf.user_info()
         self.assertNotIn('hello', info.user_profile['ui_data'])
         self.assertEqual(info.user_profile['ui_data']['foo'], 'barz')
-        self.assertListEqual(info.user_profile['ui_data']['baz'], [3, 2, 1])
+
+        # Keys we never touched are preserved throughout
+        for key, value in baseline.items():
+            self.assertEqual(info.user_profile['ui_data'][key], value)
 
     def test_avatars(self):
         gf = make_gf()

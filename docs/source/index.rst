@@ -10,7 +10,7 @@
 Welcome to GoFigr Client Library's documentation!
 =================================================
 
-Version: 2.3.3
+Version: 2.3.5
 
 .. toctree::
    :maxdepth: 4
