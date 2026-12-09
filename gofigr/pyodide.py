@@ -51,11 +51,11 @@ class _RevisionStub:
         self._short_id = short_id
 
 
-class PyodidePublisher:
+class PyodidePublisher:  # pylint: disable=too-many-instance-attributes
     """Publishes figure revisions from a Pyodide Web Worker using the derive
     endpoint for efficient data reuse."""
 
-    def __init__(self,
+    def __init__(self,  # pylint: disable=too-many-arguments
                  gf,
                  analysis,
                  source_revision_api_id,
@@ -64,10 +64,12 @@ class PyodidePublisher:
                  backends=None,
                  source_manifest=None,
                  current_params=None,
-                 current_code=None):
+                 current_code=None,
+                 target_figure_api_id=None):
         """
         :param gf: authenticated GoFigr instance
-        :param analysis: GoFigr Analysis object (fetched)
+        :param analysis: GoFigr Analysis object (fetched). May be None when
+            target_figure_api_id is given.
         :param source_revision_api_id: API ID of the source revision to derive from
         :param watermark: Watermark instance (default: DefaultWatermark)
         :param image_formats: image formats to save
@@ -76,7 +78,15 @@ class PyodidePublisher:
         :param current_params: dict of current parameter values (name -> value)
         :param current_code: current source code (may differ from the source revision
             if the user edited code in the studio before publishing)
+        :param target_figure_api_id: API ID of the one figure every publish goes
+            to. When set, neither the figure's title nor a target passed to
+            publish() plays any part in choosing it, and the analysis is never read, so publishing makes exactly
+            two calls: derive, then append_data. Used where the credential only
+            reaches the source revision and its figure (embedded panels).
         """
+        if analysis is None and target_figure_api_id is None:
+            raise ValueError("Specify an analysis or a target_figure_api_id.")
+
         self.gf = gf
         self.analysis = analysis
         self.source_revision_api_id = source_revision_api_id
@@ -86,10 +96,20 @@ class PyodidePublisher:
         self.source_manifest = source_manifest
         self.current_params = current_params
         self.current_code = current_code
+        self.target_figure_api_id = target_figure_api_id
         self._last_watermarked_png = {}
 
     def _resolve_target(self, fig, target, backend):
-        """Find or create a Figure entity by title within self.analysis."""
+        """Find the Figure entity to publish to: the fixed target if there is
+        one, else find or create by title within self.analysis."""
+        if self.target_figure_api_id is not None:
+            # The code being re-run usually names a target, e.g.
+            # publish(fig, target="Histogram"). That name chose the figure when
+            # the code first ran; here the figure is already decided.
+            if target is not None:
+                logger.debug("Ignoring target %r: this publisher has a fixed target figure", target)
+            return self.gf.Figure(api_id=self.target_figure_api_id)
+
         if target is not None:
             return self.gf.find_figure(self.analysis, target)
 
