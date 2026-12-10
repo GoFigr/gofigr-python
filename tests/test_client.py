@@ -1220,11 +1220,13 @@ class TestSizeCalculation(GfTestCase):
         self.assertEqual(gf.primary_workspace.size_bytes, initial_workspace_size)
 
 
-class TestOrganizations(MultiUserTestCase):
-    def test_creation(self):
-        gf = make_gf()
+class TestOrganizationsSmokeTest(GfTestCase):
+    """Smoke test for organizations - detailed tests are on the server (tests/test_organizations_e2e.py)."""
 
-        # No organizations at beginning
+    def test_basic_organization(self):
+        """Verify the organization round-trip: create, list, members, workspace assignment, storage info, update."""
+        gf = self.gf
+
         self.assertListEqual(gf.organizations, [])
 
         my_org = gf.Organization(name="test org", description="").create()
@@ -1235,125 +1237,20 @@ class TestOrganizations(MultiUserTestCase):
         self.assertListEqual(my_org.get_members(),
                              [MembershipInfo(gf.username, OrganizationMembership.ORG_ADMIN)])
 
+        self.assertEqual(my_org.get_storage_info().vendor, "GoFigr.io")
+        self.assertIsNone(my_org.get_storage_info().params)
+
         # Create a new workspace under this org
-        worx = gf.Workspace(name="worx").create()
-        worx.organization = my_org
-        worx.save()
+        worx = gf.Workspace(name="worx", organization=my_org).create()
+        self.assertEqual(worx.fetch().organization.api_id, my_org.api_id)
 
-        # Workspace should now appear under this organization
-        # Add small delay to allow server-side updates to propagate
-        time.sleep(2.0)
         my_org.fetch()
-        workspace_ids = [w.api_id for w in my_org.workspaces]
-        self.assertEqual(len(workspace_ids), 1)
-        self.assertIn(worx.api_id, workspace_ids)
-
-        gf.primary_workspace.organization = my_org
-        gf.primary_workspace.save()
-        # Refresh primary workspace to ensure it's up to date
-        gf.primary_workspace.fetch()
-        # Add small delay to allow server-side updates to propagate
-        time.sleep(2.0)
-        my_org.fetch()
-        workspace_ids = [w.api_id for w in my_org.workspaces]
-        self.assertEqual(len(workspace_ids), 2)
-        self.assertIn(worx.api_id, workspace_ids)
-        self.assertIn(gf.primary_workspace.api_id, workspace_ids)
+        self.assertListEqual([w.api_id for w in my_org.workspaces], [worx.api_id])
 
         # Updates
         my_org.description = "test org description"
         my_org.save()
-
         self.assertEqual(my_org.fetch().description, "test org description")
-
-    def test_member_management(self):
-        for client, other_client in self.client_pairs:
-            # Client creates an organization and a workspace under that org
-            my_org = client.Organization(name="test org", description="").create()
-            my_worx = client.Workspace(name="worx", organization=my_org).create()
-            client.primary_workspace.organization = my_org
-            client.primary_workspace.save()
-
-            my_org.fetch()
-            self.assertEqual(my_org.get_storage_info().vendor, "GoFigr.io")
-            self.assertIsNone(my_org.get_storage_info().params)
-
-            # Client should be able to set storage params
-            my_org.set_storage_info("aws", {"bucket": "gofigr-flextest", "key": "data"})
-            self.assertEqual(my_org.get_storage_info().vendor, "aws")
-            self.assertEqual(my_org.get_storage_info().params, {"bucket": "gofigr-flextest", "key": "data"})
-
-            # Other user should not be able to assign their workspaces to my org
-            self.assertRaises(UnauthorizedError, other_client.Workspace(name="other worx", organization=my_org).create)
-
-            self.assertListEqual(my_org.get_members(),
-                                 [MembershipInfo(client.username, OrganizationMembership.ORG_ADMIN)])
-
-            # Client 2 should be unable to access anything in the org
-            my_org2 = self.clone_gf_object(my_org, other_client, bare=True)
-            self.assertRaises(UnauthorizedError, my_org2.fetch)
-            self.assertRaises(UnauthorizedError, my_org2.get_storage_info)
-            self.assertRaises(UnauthorizedError, lambda: my_org2.set_storage_info("aws", {"bucket": "gofigr-flextest",
-                                                                                          "key": "data"}))
-
-            for obj in self.list_all_objects(client):
-                self.assertRaises(UnauthorizedError, self.clone_gf_object(obj, other_client).fetch)
-
-            # Add the other user as a creator
-            my_org.add_member(other_client.username, OrganizationMembership.WORKSPACE_CREATOR)
-            my_org2.fetch()  # this should now work
-
-            # They should now have access to all objects in the org's workspaces
-            for workspace in [my_worx, client.primary_workspace]:
-                for obj in self.list_workspace_objects(workspace):
-                    self.assertEqual(obj, self.clone_gf_object(obj, other_client).fetch())
-
-            # But they still shouldn't have access to the other workspace
-            non_org_workspaces = [w for w in client.workspaces if "test workspace" in w.name]
-            self.assertEqual(len(non_org_workspaces), 1)
-            non_org_worx = non_org_workspaces[0]
-
-            # They shouldn't be able to upgrade their membership level
-            self.assertRaises(UnauthorizedError,
-                              lambda: self.clone_gf_object(my_org, other_client).change_membership(other_client.username,
-                                                                                                   OrganizationMembership.ORG_ADMIN))
-
-            for obj in self.list_workspace_objects(non_org_worx):
-                self.assertRaises(UnauthorizedError, self.clone_gf_object(obj, other_client).fetch)
-
-            # Other user should be able to create workspaces under our org
-            worx2 = other_client.Workspace(name="other worx", organization=my_org).create()
-            my_org.fetch()  # refresh list of workspaces
-
-            self.assertEqual(worx2.fetch().organization.fetch().api_id, my_org.api_id)
-
-            # Same for us under their workspace
-            ana = client.Analysis(name="my analysis", organization=my_org, workspace=self.clone_gf_object(worx2, client)).create()
-            self.assertEqual(ana.workspace.fetch().organization.fetch(), my_org)
-
-            # We shouldn't be able to access anything in other user's non-org workspaces
-            for worx in other_client.workspaces:
-                if worx.api_id in [w.api_id for w in my_org.workspaces]:
-                    continue
-
-                for obj in self.list_workspace_objects(worx):
-                    self.assertRaises(UnauthorizedError, lambda: self.clone_gf_object(obj, client).fetch())
-                    self.assertRaises((UnauthorizedError, MethodNotAllowedError),
-                                      lambda: self.clone_gf_object(obj, client).delete(delete=True))
-
-            # Remove user from org
-            my_org.remove_member(other_client.username)
-
-            # Allow authorization cache to expire
-            time.sleep(2.0)
-
-            # They should no longer have access
-            for workspace in [my_worx, client.primary_workspace]:
-                for obj in self.list_workspace_objects(workspace):
-                    self.assertRaises(UnauthorizedError, self.clone_gf_object(obj, other_client).fetch)
-
-            # They should still have access to the workspace they themselves created.
-            self.assertEqual(worx2.fetch().name, "other worx")
 
 
 class TestFlexStorage(MultiUserTestCase):
@@ -1499,131 +1396,49 @@ class TestAssets(GfTestCase):
         self.assertIn(ds2.api_id, [x.api_id for x in recents.assets])
 
 
-class AssetTestCase(MultiUserTestCase):
-    def setUp(self):
-        super().setUp()
-        for gf in self.clients:
-            for worx in gf.workspaces:
-                ds1 = gf.Asset(name="test dataset", workspace=worx).create()
-                ds2 = gf.Asset(name="test dataset 2", workspace=worx).create()
+class TestFigureAssetAssociationsSmokeTest(GfTestCase):
+    """Smoke test for figure <-> asset links - detailed tests, including asset permissions, are on the server
+    (tests/test_asset_associations_e2e.py, tests/test_permissions_e2e.py)."""
 
-                for dsi in [ds1, ds2]:
-                    for idx in range(5):
-                        gf.AssetRevision(asset=dsi,
-                                         data=[
-                                             gf.Data(name="test.bin",
-                                                     data=bytes([idx, idx + 1, idx + 2, idx + 3]),
-                                                     type=DataType.FILE)]).create()
+    def test_basic_association(self):
+        """Verify that links between figure and asset revisions round-trip through the client."""
+        gf = self.gf
 
+        asset = gf.Asset(name="test dataset", workspace=gf.primary_workspace).create()
+        asset_rev1, asset_rev2 = [gf.AssetRevision(asset=asset,
+                                                   data=[gf.Data(name="test.bin", data=bytes([idx, idx + 1]),
+                                                                 type=DataType.FILE)]).create()
+                                  for idx in range(2)]
 
-class TestAssetPermissions(AssetTestCase):
-    def test_asset_permissions(self):
-        for client, other_client in self.client_pairs:
-            for worx in client.workspaces:
-                worx.fetch()
-                self.assertGreater(len(worx.assets), 0)
+        ana = gf.Analysis(name="test analysis", workspace=gf.primary_workspace).create()
+        fig = gf.Figure(name="test figure", analysis=ana).create()
+        rev = gf.Revision(figure=fig, metadata={'test': 1}).create()
 
-                for ds in worx.assets:
-                    ds.fetch()  # should work fine
-                    ds_other = self.clone_gf_object(ds, other_client)
-                    self.assertRaises(UnauthorizedError, ds_other.fetch)
+        rev.assets = [gf.AssetLinkedToFigure(figure_revision=rev, asset_revision=asset_rev1, use_type="direct"),
+                      gf.AssetLinkedToFigure(figure_revision=rev, asset_revision=asset_rev2, use_type="indirect")]
+        rev.save()
 
-                    for rev in ds.revisions:
-                        rev.fetch()  # should work fine
-                        rev_other = self.clone_gf_object(rev, other_client)
-                        self.assertRaises(UnauthorizedError, rev_other.fetch)
+        server_rev = gf.Revision(api_id=rev.api_id).fetch()
+        self.assertEqual(len(server_rev.assets), 2)
+        self.assertEqual(server_rev.assets[0].use_type, "direct")
+        self.assertEqual(server_rev.assets[0].figure_revision.api_id, rev.api_id)
+        self.assertEqual(server_rev.assets[0].asset_revision.api_id, asset_rev1.api_id)
+        self.assertEqual(server_rev.assets[1].use_type, "indirect")
+        self.assertEqual(server_rev.assets[1].figure_revision.api_id, rev.api_id)
+        self.assertEqual(server_rev.assets[1].asset_revision.api_id, asset_rev2.api_id)
 
+        # The asset revisions should include backlinks to the figure revision
+        for asset_rev, use_type in [(asset_rev1, "direct"), (asset_rev2, "indirect")]:
+            asset_rev.fetch()
+            self.assertEqual(len(asset_rev.figure_revisions), 1)
+            self.assertEqual(asset_rev.figure_revisions[0].figure_revision.api_id, rev.api_id)
+            self.assertEqual(asset_rev.figure_revisions[0].use_type, use_type)
 
-class TestFigureAssetAssociations(AssetTestCase):
-    def test_asset_associations(self):
-        for client, other_client in self.client_pairs:
-            other_client.primary_workspace.fetch()
-            other_ds1 = other_client.primary_workspace.assets[0].fetch()
-
-            for worx in client.workspaces:
-                worx.fetch()
-                ds1 = worx.assets[0].fetch()
-                ds2 = worx.assets[1].fetch()
-
-                for ana in worx.analyses:
-                    ana.fetch()
-                    for fig in ana.figures:
-                        fig.fetch()
-                        for rev in fig.revisions:
-                            rev.assets = [client.AssetLinkedToFigure(figure_revision=rev,
-                                                                     asset_revision=ds1.revisions[0],
-                                                                     use_type="direct"),
-                                          client.AssetLinkedToFigure(figure_revision=rev,
-                                                                     asset_revision=ds2.revisions[1],
-                                                                     use_type="indirect")]
-                            rev.save()
-
-                            server_rev = client.Revision(api_id=rev.api_id).fetch()
-                            self.assertEqual(len(server_rev.assets), 2)
-                            self.assertEqual(server_rev.assets[0].use_type, "direct")
-                            self.assertEqual(server_rev.assets[0].figure_revision.api_id, rev.api_id)
-                            self.assertEqual(server_rev.assets[0].asset_revision.api_id, ds1.revisions[0].api_id)
-
-                            self.assertEqual(server_rev.assets[1].use_type, "indirect")
-                            self.assertEqual(server_rev.assets[1].figure_revision.api_id, rev.api_id)
-                            self.assertEqual(server_rev.assets[1].asset_revision.api_id, ds2.revisions[1].api_id)
-
-                            # The assets should now include backlinks to the figures
-                            for dsx in [ds1, ds2]:
-                                for drev in dsx.revisions:
-                                    drev.fetch()
-
-                            self.assertEqual(len(ds1.revisions[0].figure_revisions), 1)
-                            self.assertEqual(ds1.revisions[0].figure_revisions[0].figure_revision.api_id, rev.api_id)
-                            self.assertEqual(len(ds1.revisions[1].figure_revisions), 0)
-
-                            self.assertEqual(len(ds2.revisions[1].figure_revisions), 1)
-                            self.assertEqual(ds2.revisions[1].figure_revisions[0].figure_revision.api_id, rev.api_id)
-                            self.assertEqual(len(ds2.revisions[0].figure_revisions), 0)
-
-                            # Now create new associations and make sure they completely overwrite the old ones
-                            rev.assets = [client.AssetLinkedToFigure(figure_revision=rev,
-                                                                     asset_revision=ds1.revisions[1],
-                                                                     use_type="direct"),
-                                          client.AssetLinkedToFigure(figure_revision=rev,
-                                                                     asset_revision=ds2.revisions[0],
-                                                                     use_type="indirect")]
-                            rev.save()
-
-                            server_rev = client.Revision(api_id=rev.api_id).fetch()
-                            for dsx in [ds1, ds2]:
-                                for drev in dsx.revisions:
-                                    drev.fetch()
-
-                            self.assertEqual(len(server_rev.assets), 2)
-                            self.assertEqual(server_rev.assets[0].use_type, "direct")
-                            self.assertEqual(server_rev.assets[0].figure_revision.api_id, rev.api_id)
-                            self.assertEqual(server_rev.assets[0].asset_revision.api_id, ds1.revisions[1].api_id)
-
-                            self.assertEqual(server_rev.assets[1].use_type, "indirect")
-                            self.assertEqual(server_rev.assets[1].figure_revision.api_id, rev.api_id)
-                            self.assertEqual(server_rev.assets[1].asset_revision.api_id, ds2.revisions[0].api_id)
-
-                            self.assertEqual(len(ds1.revisions[1].figure_revisions), 1)
-                            self.assertEqual(ds1.revisions[1].figure_revisions[0].figure_revision.api_id, rev.api_id)
-                            self.assertEqual(len(ds1.revisions[0].figure_revisions), 0)
-
-                            self.assertEqual(len(ds2.revisions[0].figure_revisions), 1)
-                            self.assertEqual(ds2.revisions[0].figure_revisions[0].figure_revision.api_id, rev.api_id)
-                            self.assertEqual(len(ds2.revisions[1].figure_revisions), 0)
-
-                            # Test permissions
-                            rev.assets = [client.AssetLinkedToFigure(figure_revision=rev,
-                                                                     asset_revision=other_ds1.revisions[1],
-                                                                     use_type="direct"),
-                                          client.AssetLinkedToFigure(figure_revision=rev,
-                                                                     asset_revision=ds2.revisions[0],
-                                                                     use_type="indirect")]
-                            self.assertRaises(UnauthorizedError, rev.save)
-
-                            # Clear associations
-                            rev.assets = []
-                            rev.save()
+        # Clear associations
+        rev.assets = []
+        rev.save()
+        self.assertEqual(len(gf.Revision(api_id=rev.api_id).fetch().assets), 0)
+        self.assertEqual(len(asset_rev1.fetch().figure_revisions), 0)
 
 
 class TestCleanRoomE2E(TestCase):
