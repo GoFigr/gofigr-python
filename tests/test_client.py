@@ -731,26 +731,33 @@ class TestFigures(TestCase):
         workspace = gf.Workspace(name="test workspace").create()
         ana = workspace.analyses.create(gf.Analysis(name="test analysis 1"))
         fig = ana.figures.create(gf.Figure(name="my test figure"))
+        parents = [fig, ana, workspace]
+
+        def _wait_for_propagation(is_propagated, timeout=30.0):
+            """Timestamps propagate in a background task: poll rather than assume it ran within a fixed delay"""
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                if all(is_propagated(parent.fetch()) for parent in parents):
+                    return
+                time.sleep(0.5)
 
         for idx in range(2):
             rev = gf.Revision(metadata={'index': idx},
                               data=MockData(gf).load_external_data(nonce=idx))
             rev = fig.revisions.create(rev)
 
-            time.sleep(2.0)
+            _wait_for_propagation(lambda parent: parent.child_updated_on == rev.created_on)
 
-            for parent in [fig, ana, workspace]:
-                parent.fetch()
+            for parent in parents:
                 self.assertEqual(parent.child_updated_on, rev.created_on)
                 self.assertEqual(parent.child_updated_by, rev.created_by)
 
             rev.metadata = {'updated': 'yay'}
             rev.save()
 
-            time.sleep(2.0)
+            _wait_for_propagation(lambda parent: parent.child_updated_on == rev.updated_on)
 
-            for parent in [fig, ana, workspace]:
-                parent.fetch()
+            for parent in parents:
                 self.assertNotEqual(parent.child_updated_on, rev.created_on)
                 self.assertEqual(parent.child_updated_on, rev.updated_on)
                 self.assertEqual(parent.child_updated_by, rev.updated_by)
@@ -758,10 +765,9 @@ class TestFigures(TestCase):
             deletion_time = datetime.now().astimezone()
             rev.delete(delete=True)
 
-            time.sleep(2.0)
+            _wait_for_propagation(lambda parent: parent.child_updated_on >= deletion_time)
 
-            for parent in [fig, ana, workspace]:
-                parent.fetch()
+            for parent in parents:
                 self.assertGreaterEqual(parent.child_updated_on, deletion_time)
                 self.assertEqual(parent.child_updated_by, gf.username)
 
