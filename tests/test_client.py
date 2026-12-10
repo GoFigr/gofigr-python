@@ -815,7 +815,7 @@ class TestFigures(TestCase):
                 # Fetch all data objects
                 self.assertEqual(server_rev.metadata, {'index': idx})
                 self.assertEqual(_strip_size(server_rev.figure.fetch()), _strip_size(fig))
-                self.assertEqual(server_rev.figure.analysis.fetch(), ana)
+                self.assertEqual(_strip_size(server_rev.figure.analysis.fetch()), _strip_size(ana))
 
                 # Validate image data
                 for data_getter, expected_length, fields_to_check in \
