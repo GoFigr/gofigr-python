@@ -1253,74 +1253,37 @@ class TestOrganizationsSmokeTest(GfTestCase):
         self.assertEqual(my_org.fetch().description, "test org description")
 
 
-class TestFlexStorage(MultiUserTestCase):
-    def _check_data(self, client, worx, prefix="s3://gofigr-flextest/", create=True):
-        if create:
-            self.create_test_analysis(client, worx)
+class TestFlexStorageSmokeTest(GfTestCase):
+    """Smoke test for flexible storage - detailed tests are on the server (tests/test_flex_storage_e2e.py)."""
 
-        for data in self.list_data_objects(worx):
+    def test_basic_flex_storage(self):
+        """Verify the client's storage calls: test, set and get settings, and per-data storage info."""
+        gf = self.gf
+        worx = gf.Workspace(name="worx").create()
+        self.assertEqual(worx.get_storage_info().vendor, "GoFigr.io")
+
+        # Testing settings doesn't change them
+        self.assertRaises(RuntimeError, lambda: worx.test_storage("aws", {"bucket": "gofigr-badbucket", "key": "data"}))
+        self.assertEqual(worx.test_storage("aws", {"bucket": "gofigr-flextest", "key": "data"}).vendor, 'aws')
+        self.assertEqual(worx.get_storage_info().vendor, "GoFigr.io")
+
+        worx.set_storage_info("aws", {"bucket": "gofigr-flextest", "key": "data"})
+        self.assertEqual(worx.get_storage_info().vendor, "aws")
+        self.assertEqual(worx.get_storage_info().params, {"bucket": "gofigr-flextest", "key": "data"})
+
+        # New data should land in the bucket
+        ana = gf.Analysis(name="flex analysis", workspace=worx).create()
+        fig = gf.Figure(name="flex figure", analysis=ana).create()
+        rev = gf.Revision(figure=fig, data=[gf.TextData(name="text", contents="1234567")]).create()
+        rev.wait_for_processing()
+        rev.fetch()
+
+        self.assertEqual(len(rev.data), 1)
+        for data in rev.data:
             info = data.get_storage_info()
             self.assertEqual(info['vendor'], "AWS")
-            self.assertTrue(info['path'].startswith(prefix))
-
-            self.assertGreater(data.size_bytes, 0)
+            self.assertTrue(info['path'].startswith("s3://gofigr-flextest/"))
             self.assertEqual(data.size_bytes, len(data.fetch().data))
-
-    def test_flex_workspace(self):
-        # By default, the vendor should be GoFigr
-        for client in self.clients:
-            for obj in self.list_data_objects(client.primary_workspace):
-                self.assertEqual(obj.get_storage_info()['vendor'], "GoFigr.io")
-                self.assertIsNone(obj.get_storage_info().get('path'))
-
-            # Switch to flex storage
-            worx = client.Workspace(name="worx").create()
-
-            # Check the testing endpoint
-            self.assertRaises(RuntimeError, lambda: worx.test_storage("aws", {"bucket": "gofigr-badbucket", "key": "data"}))
-            self.assertEqual(worx.test_storage("aws", {"bucket": "gofigr-flextest", "key": "data"}).vendor, 'aws')
-            self.assertEqual(worx.test_storage("aws", {"bucket": "gofigr-flextest2", "key": "data"}).vendor, 'aws')
-
-            # The actual storage settings shouldn't have changed
-            self.assertEqual(worx.get_storage_info().vendor, "GoFigr.io")
-
-            # Switch storage
-            self.assertRaises(RuntimeError, lambda: worx.set_storage_info("aws", {"bucket": "gofigr-badbucket", "key": "data"}))
-            worx.set_storage_info("aws", {"bucket": "gofigr-flextest", "key": "data"})
-            self.assertEqual(worx.get_storage_info().vendor, "aws")
-
-            # Check
-            self._check_data(client, worx)
-
-    def test_flex_organizations(self):
-        for client in self.clients:
-            org = client.Organization(name="test org").create()
-            worx = client.Workspace(name="org worx", organization=org).create()
-
-            # Should fail because the org doesn't allow custom storage
-            self.assertRaises(RuntimeError,
-                              lambda: worx.set_storage_info("aws", {"bucket": "gofigr-flextest2", "key": "data"}))
-
-            # Set flex storage through the organization
-            org.set_storage_info("aws", {"bucket": "gofigr-flextest", "key": "data"})
-            self.assertEqual(org.get_storage_info().vendor, "aws")
-            self.assertEqual(worx.get_storage_info().vendor, "GoFigr.io")  # no flex at the workspace level
-            self._check_data(client, worx, "s3://gofigr-flextest/")
-
-            # Set to allow flex storage per workspace
-            org.allow_per_workspace_storage_settings = True
-            org.save()
-            worx2 = client.Workspace(name="other worx", organization=org).create()
-            worx2.set_storage_info("aws", {"bucket": "gofigr-flextest2", "key": "data"})
-            self._check_data(client, worx2, "s3://gofigr-flextest2/")
-
-            # New workspaces should still default to org's storage settings
-            worx3 = client.Workspace(name="org worx 3", organization=org).create()
-            self._check_data(client, worx3, "s3://gofigr-flextest/")
-
-            # ... without impact on previously created workspaces
-            self._check_data(client, worx2, "s3://gofigr-flextest2/", create=False)
-            self._check_data(client, worx, "s3://gofigr-flextest/", create=False)
 
 
 class TestAssets(GfTestCase):
