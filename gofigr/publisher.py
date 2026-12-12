@@ -291,7 +291,7 @@ class Publisher:
             print(f"WARNING: We could not obtain the figure in pickle format: {e}", file=sys.stderr)
             return []
 
-    def _get_image_data(self, gf, backend, fig, rev, target, image_options):
+    def _get_image_data(self, gf, backend, fig, rev, target, image_options, watermark_offset=None):
         """\
         Extracts ImageData in various formats.
 
@@ -301,6 +301,7 @@ class Publisher:
         :param rev: gf.Revision object
         :param target: gf.Figure object
         :param image_options: backend-specific parameters
+        :param watermark_offset: see publish()
         :return: tuple of: list of ImageData objects, watermarked image to display
 
         """
@@ -348,7 +349,9 @@ class Publisher:
                                            data=backend.figure_to_html(fig).encode('utf-8'),
                                            is_watermarked=False))
 
-            wfig = backend.add_interactive_watermark(fig, rev, self.watermark)
+            # Only passed when given, so that backends which predate the option keep working
+            offset_args = {} if watermark_offset is None else {'offset': watermark_offset}
+            wfig = backend.add_interactive_watermark(fig, rev, self.watermark, **offset_args)
             html_with_watermark = gf.ImageData(name="figure", format="html",
                                                data=backend.figure_to_html(wfig).encode('utf-8'),
                                                is_watermarked=True)
@@ -466,7 +469,7 @@ class Publisher:
 
     def publish(self, fig=None, target=None, dataframes=None, metadata=None,
                 backend=None, image_options=None, suppress_display=None, files=None,
-                annotators=None, auto_assign=None):
+                annotators=None, auto_assign=None, watermark_offset=None):
         """\
         Publishes a revision to the server.
 
@@ -486,6 +489,9 @@ class Publisher:
                to the correct figure. The revision will have is_processing=True until assignment
                completes. Use revision.wait_for_processing() to wait for completion.
                If None, uses the publisher's default (self.auto_assign).
+        :param watermark_offset: moves the watermark strip of an interactive (Plotly) figure, for figures
+               whose axis labels run into it: pixels down, or a (right, down) pair. Static images are
+               not affected; their strip is always below the whole image.
 
         :return: FigureRevision instance
 
@@ -525,7 +531,7 @@ class Publisher:
 
         with MeasureExecution("Image data"):
             rev.image_data, image_to_display = self._get_image_data(
-                self.gf, backend, fig, rev, target, image_options)
+                self.gf, backend, fig, rev, target, image_options, watermark_offset=watermark_offset)
 
         # Show the (watermarked) figure right away, under a display id, so the
         # output can be enriched in place once the revision exists on the
