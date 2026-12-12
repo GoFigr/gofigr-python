@@ -126,7 +126,7 @@ class TestStrip:
     def test_renders_to_html(self, fig, rev):
         html = PlotlyBackend().figure_to_html(watermarked(fig, rev))
         assert "QDR6Lpb80" in html  # slashes in the URL are escaped in the figure JSON
-        assert "data:image\\/png;base64," in html or "data:image/png;base64," in html
+        assert ";base64,iVBOR" in html  # the QR code, as a PNG data URI
 
 
 class TestOffset:
