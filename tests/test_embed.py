@@ -212,13 +212,14 @@ class TestInteractive:
     def test_ready_script_runs_first(self, plotly_revision):
         document = interactive_payload(embed_html(plotly_revision))
         assert document.index("interactive-ready") < document.index("cdn.plot.ly")
-        assert document.startswith('<html>\n<head><script>')
+        assert document.startswith('<html>\n<head><style>html, body { margin: 0; }</style><script>')
+        assert "'.no-webgl'" in document  # a plot that could not draw is not reported as ready
 
     def test_ready_script_without_head(self, plotly_revision, gf):
         plotly_revision.data = [gf.ImageData(name='figure', format='html', is_watermarked=True,
                                              data=b'<div class="plotly-graph-div"></div><script>Plotly.newPlot()</script>')]
         document = interactive_payload(embed_html(plotly_revision))
-        assert document.startswith('<script>')
+        assert document.startswith('<style>')
         assert "interactive-ready" in document
 
     def test_watermark_choice_applies_to_interactive_version(self, plotly_revision):

@@ -71,18 +71,27 @@ PLOTLY_MARKER = "Plotly.newPlot"
 
 # Added to an interactive document before it is embedded. It tells the report
 # that the document rendered, and how tall it is, so that the report can swap
-# it in for the static image. It stays silent if anything failed to load or
-# threw, which is what happens when the Plotly library cannot be fetched. Sent
+# it in for the static image. The width matters for a figure of fixed width
+# that is wider than its static image: the report widens the frame to fit. It
+# stays silent if anything failed to load or
+# threw, which is what happens when the Plotly library cannot be fetched, and
+# if Plotly drew its "WebGL is not supported" notice in place of the plot. Sent
 # a few times because the report may start listening after the first one.
-INTERACTIVE_READY_SCRIPT = """<script>
+#
+# The style removes the page margin browsers add by default: the frame is as
+# wide as the static image, so with a margin a figure of fixed width would be
+# clipped on the right.
+INTERACTIVE_READY_SCRIPT = """<style>html, body { margin: 0; }</style><script>
 (function () {
   var failed = false;
   window.addEventListener('error', function () { failed = true; }, true);
   function report() {
     var plot = document.querySelector('.plotly-graph-div');
-    if (failed || (plot && !plot.querySelector('.plot-container'))) { return; }
+    if (failed || document.querySelector('.no-webgl')) { return; }
+    if (plot && !plot.querySelector('.plot-container')) { return; }
     parent.postMessage({gofigr: 'interactive-ready',
-                        height: Math.ceil(document.documentElement.getBoundingClientRect().height)}, '*');
+                        height: Math.ceil(document.documentElement.getBoundingClientRect().height),
+                        width: Math.ceil(document.documentElement.scrollWidth)}, '*');
   }
   window.addEventListener('load', function () {
     [0, 300, 1000, 3000].forEach(function (delay) { setTimeout(report, delay); });
