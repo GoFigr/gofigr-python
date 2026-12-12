@@ -15,7 +15,7 @@ from gofigr.embed import embed_html, embed_script, get_review
 
 DATA_DIR = Path(__file__).parent / "data"
 REVISION_ID = "7372fc16-ee27-4293-b6ba-5c15f7e5d3c2"
-STATUS_URL = "https://api.example/embed/v1/status/k1.abc.def"
+STATUS_URL = "https://api.example/api/embed/v1/status/k1.abc.def"
 
 
 def make_response(status_code, review=None):

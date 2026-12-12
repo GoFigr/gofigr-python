@@ -66,6 +66,7 @@ def embed_script():
 
 
 def _format_day(when):
+    """Formats a date for the band, e.g. 5 Dec 2026."""
     return f"{when.day} {when.strftime('%b %Y')}"
 
 
@@ -100,6 +101,7 @@ def _find_image(revision, watermarked):
 
 
 def _band_html(revision, review, as_of):
+    # The date is shown as the report's author saw it (local time); the exact moment is in data-gofigr-as-of.
     link = (f'<a href="{html.escape(revision.revision_url, quote=True)}" target="_blank" rel="noopener" '
             f'style="{LINK_STYLE}">View in GoFigr</a>')
     if review is None or review.get('status') not in STATUS_LABELS:
@@ -109,7 +111,7 @@ def _band_html(revision, review, as_of):
     return (f'<figcaption style="{BAND_STYLE}">'
             f'<span data-gofigr-dot style="{DOT_STYLE.format(color=STATUS_COLORS[status])}"></span>'
             f'<strong data-gofigr-label style="{LABEL_STYLE}">{STATUS_LABELS[status]}</strong>'
-            f'<span data-gofigr-detail style="{DETAIL_STYLE}">as of {_format_day(as_of)}</span>'
+            f'<span data-gofigr-detail style="{DETAIL_STYLE}">as of {_format_day(as_of.astimezone())}</span>'
             f'{link}'
             f'</figcaption>')
 
