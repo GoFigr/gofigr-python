@@ -293,6 +293,32 @@ class DefaultWatermark:
 
         return stack_horizontally(identifier_img, qr_img)
 
+    @staticmethod
+    def get_url(revision):
+        """\
+        The URL a watermark shows and encodes for a revision.
+
+        :param revision: FigureRevision
+        :return: URL string
+
+        """
+        # Use short_id for a more compact QR code when available
+        url_id = getattr(revision, '_short_id', None) or revision.api_id
+        return f'{APP_URL}/r/{url_id}'
+
+    def get_qr_code(self, text, scale=1):
+        """\
+        Draws the QR code of a watermark, without margins.
+
+        :param text: text to encode
+        :param scale: scale factor relative to the reference image width
+        :return: PIL.Image
+
+        """
+        return _qr_to_image(text, box_size=max(1, round(self.qr_scale * scale)),
+                            fill_color=self.qr_foreground,
+                            back_color=self.qr_background)
+
     def get_watermark(self, revision, scale=1):
         """\
         Generates just the watermark for a revision.
@@ -302,9 +328,7 @@ class DefaultWatermark:
         :return: PIL.Image
 
         """
-        # Use short_id for a more compact QR code when available
-        url_id = getattr(revision, '_short_id', None) or revision.api_id
-        return self._build_watermark_strip(f'{APP_URL}/r/{url_id}', scale=scale)
+        return self._build_watermark_strip(self.get_url(revision), scale=scale)
 
     def _get_watermark_size(self, scale=1):
         """Return the (width, height) of the watermark strip at a scale.

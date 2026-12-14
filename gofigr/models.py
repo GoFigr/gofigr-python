@@ -25,6 +25,7 @@ try:
 except ImportError:  # Pyodide has no blake3 wheel: keep `import gofigr` working; hashing raises below
     blake3 = None
 
+from gofigr.embed import embed_html
 from gofigr.exceptions import UnauthorizedError
 from gofigr.profile import MeasureExecution
 
@@ -1676,6 +1677,15 @@ class gf_Revision(RevisionMixin, ThumbnailMixin):
         """Returns the GoFigr URL for this revision, using the short ID when available."""
         url_id = getattr(self, '_short_id', None) or self.api_id
         return f"{self._gf.app_url}/r/{url_id}"
+
+    def embed_html(self, **kwargs):
+        """\
+        Returns HTML which embeds this revision in a report as a static image, with a band
+        showing its review status. See :func:`gofigr.embed.embed_html` for the arguments.
+
+        :return: HTML string
+        """
+        return embed_html(self, **kwargs)
 
     @property
     def image_data(self):

@@ -160,6 +160,12 @@ class GitAnnotator(Annotator):
         """
         Generates a link for the current commit of a local repository.
         """
+        if git is None:
+            # GitPython is optional (and unavailable in Pyodide). Without it
+            # there is nothing to record; the revision publishes without git info.
+            logging.debug("GitPython is not installed; skipping git annotation.")
+            return revision
+
         try:
             # 1. Initialize the repository object
             repo = git.Repo(".", search_parent_directories=True)

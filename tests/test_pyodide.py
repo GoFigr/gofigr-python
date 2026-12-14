@@ -158,6 +158,67 @@ class TestResolveTarget(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# PyodidePublisher with a fixed target figure (embedded panels)
+# ---------------------------------------------------------------------------
+class TestFixedTargetFigure(unittest.TestCase):
+    def setUp(self):
+        self.gf = _make_mock_gf()
+
+        self.figures = []
+
+        def _figure(api_id=None):
+            fig = MagicMock()
+            fig.api_id = api_id
+            self.figures.append(fig)
+            return fig
+
+        self.gf.Figure = MagicMock(side_effect=_figure)
+        derive_response = MagicMock()
+        derive_response.json.return_value = {"api_id": "derived-rev-123"}
+        self.gf._post = MagicMock(return_value=derive_response)
+        self.backend = _make_mock_backend(title="A title that names no figure")
+        self.publisher = PyodidePublisher(
+            gf=self.gf,
+            analysis=None,
+            source_revision_api_id="src-rev-1",
+            backends=[self.backend],
+            target_figure_api_id="bound-fig-id",
+        )
+
+    def test_requires_analysis_or_target(self):
+        with self.assertRaises(ValueError):
+            PyodidePublisher(gf=self.gf, analysis=None, source_revision_api_id="src-rev-1")
+
+    def test_title_does_not_choose_the_figure(self):
+        result = self.publisher._resolve_target("fig", None, self.backend)
+        self.assertEqual(result.api_id, "bound-fig-id")
+        self.backend.get_title.assert_not_called()
+
+    def test_target_named_by_the_code_is_ignored(self):
+        result = self.publisher._resolve_target("fig", "some-other-figure", self.backend)
+        self.assertEqual(result.api_id, "bound-fig-id")
+        self.gf.find_figure.assert_not_called()
+
+    def test_publish_with_a_named_target_still_goes_to_the_fixed_figure(self):
+        self.publisher.publish(fig="mock_fig", target="Histogram", backend=self.backend)
+        self.assertEqual(self.gf._post.call_args_list[0][1]["json"]["figure"], "bound-fig-id")
+        self.gf.find_figure.assert_not_called()
+
+    def test_publish_makes_only_derive_and_append_calls(self):
+        self.publisher.publish(fig="mock_fig", backend=self.backend)
+
+        paths = [call[0][0] for call in self.gf._post.call_args_list]
+        self.assertEqual(paths, ["revision/src-rev-1/derive/",
+                                 "revision/derived-rev-123/append_data/"])
+        self.assertEqual(self.gf._post.call_args_list[0][1]["json"]["figure"], "bound-fig-id")
+        # Nothing else reaches the API: no analysis read, no figure lookup or fetch.
+        self.gf.find_figure.assert_not_called()
+        self.gf._get.assert_not_called()
+        self.assertEqual(len(self.figures), 1)
+        self.figures[0].fetch.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
 # PyodidePublisher._get_image_data
 # ---------------------------------------------------------------------------
 class TestGetImageData(unittest.TestCase):

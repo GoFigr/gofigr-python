@@ -128,8 +128,10 @@ class LitePlotlyBackend(PlotlyBackend):
     def get_backend_name(self):
         return "plotly_lite"
 
-    def add_interactive_watermark(self, fig, rev, watermark):
-        # pylint: disable=too-many-locals
+    def add_interactive_watermark(self, fig, rev, watermark, offset=None):
+        # The lite watermark is a table next to the logo, laid out as its own subplot row: it has no
+        # strip to move, so `offset` is accepted and not used.
+        # pylint: disable=too-many-locals, unused-argument
 
         # isinstance doesn't work if the extension is reloaded because it re-loads class definitions.
         # So we rely on duck typing as a workaround.

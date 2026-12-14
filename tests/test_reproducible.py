@@ -2,6 +2,7 @@
 Unit tests for the @reproducible decorator.
 """
 import unittest
+import warnings
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -13,6 +14,7 @@ from gofigr.reproducible import (
     _reproducible_context,
     _resolve_package_versions,
     _extract_function_body,
+    _undeclared_imports,
     ReproducibleContext,
 )
 
@@ -340,3 +342,56 @@ class TestSizeLimitFallback(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestUndeclaredImports(unittest.TestCase):
+    """Imports inside the body leave no record in the manifest, so they are reported."""
+
+    def test_finds_imports_that_are_not_declared(self):
+        source = (
+            "import matplotlib.pyplot as plt\n"
+            "from sklearn.metrics import roc_curve\n"
+            "import scipy.stats, json\n"
+            "from os import path\n"
+        )
+        packages = {"plt": "matplotlib.pyplot", "pd": "pandas"}
+        self.assertEqual(_undeclared_imports(source, packages), ["scipy", "sklearn"])
+
+    def test_ignores_standard_library_gofigr_and_relative_imports(self):
+        source = "import os, json\nfrom gofigr.publisher import Publisher\nfrom . import sibling\n"
+        self.assertEqual(_undeclared_imports(source, {}), [])
+
+    def test_finds_imports_nested_in_the_body(self):
+        source = "if True:\n    def helper():\n        import statsmodels.api as sm\n"
+        self.assertEqual(_undeclared_imports(source, {}), ["statsmodels"])
+
+    def test_source_that_does_not_parse_reports_nothing(self):
+        self.assertEqual(_undeclared_imports("def (", {}), [])
+
+    def test_warns_when_the_function_runs(self):
+        @reproducible(packages={"np": "numpy"}, merge_packages=False)
+        def func():
+            import pandas  # noqa: F401  pylint: disable=unused-import
+            return 1
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.assertEqual(func(), 1)
+
+        messages = [str(w.message) for w in caught if "without declaring" in str(w.message)]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("imports pandas inside the function body", messages[0])
+        self.assertIn('packages={"pandas": "pandas"}', messages[0])
+
+    def test_no_warning_when_everything_is_declared(self):
+        @reproducible(packages={"np": "numpy"}, merge_packages=False)
+        def func():
+            import numpy  # noqa: F401  pylint: disable=unused-import
+            import json  # noqa: F401  pylint: disable=unused-import
+            return 1
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            func()
+
+        self.assertEqual([w for w in caught if "without declaring" in str(w.message)], [])

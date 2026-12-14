@@ -11,6 +11,7 @@ import contextvars
 import functools
 import importlib
 import inspect
+import sys
 import textwrap
 import traceback
 import types
@@ -117,6 +118,65 @@ def _extract_function_body(func: Callable) -> str:
     body_lines = lines[body_start:body_end]
 
     return textwrap.dedent("".join(body_lines))
+
+
+def _undeclared_imports(source_code: str, packages: Dict[str, str]) -> list:
+    """\
+    Find third-party modules that a function body imports without declaring them.
+
+    A clean room function gets its packages from the ``packages`` argument of
+    ``@reproducible``; those are what the manifest records and what GoFigr
+    Studio installs before it re-runs the figure. An ``import`` inside the body
+    works where the function was written, because the package happens to be
+    installed there, but leaves no record: the figure then fails to re-run
+    anywhere else.
+
+    :param source_code: the function body
+    :param packages: declared packages, mapping alias to module name
+    :return: sorted top-level names of imported modules that are neither
+        declared, part of the standard library, nor gofigr itself
+    """
+    stdlib = getattr(sys, "stdlib_module_names", None)
+    if stdlib is None:  # Python < 3.10: no way to tell the standard library apart
+        return []
+
+    try:
+        tree = ast.parse(source_code)
+    except SyntaxError:
+        return []
+
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            imported.add(node.module.split(".")[0])
+
+    declared = {module_name.split(".")[0] for module_name in packages.values()}
+    return sorted(imported - declared - set(stdlib) - {"gofigr"})
+
+
+def _checked_function_body(func: Callable, packages: Dict[str, str]) -> str:
+    """\
+    Extract a function's body, warning if it imports packages that it does not declare.
+
+    :param func: the decorated function
+    :param packages: declared packages, mapping alias to module name
+    :return: the function body, as _extract_function_body returns it
+    """
+    source_code = _extract_function_body(func)
+    undeclared = _undeclared_imports(source_code, packages)
+    if undeclared:
+        names = ", ".join(undeclared)
+        declaration = ", ".join(f'"{name}": "{name}"' for name in undeclared)
+        warnings.warn(
+            f"@reproducible on '{func.__name__}' imports {names} inside the function body "
+            "without declaring it. Undeclared packages are not recorded with the figure, so it "
+            "will not re-run in GoFigr Studio until they are installed there by hand. "
+            f"Declare them instead: @reproducible(packages={{{declaration}}}).",
+            stacklevel=3
+        )
+    return source_code
 
 
 def _is_interactive_env() -> bool:
@@ -646,7 +706,7 @@ def reproducible(_func: Optional[Callable] = None,  # pylint: disable=too-many-s
                 extra["publish"] = effective_publisher.publish
 
             ctx = ReproducibleContext(
-                source_code=_extract_function_body(func),
+                source_code=_checked_function_body(func, effective_packages),
                 function_name=func.__name__,
                 packages=effective_packages,
                 imports=effective_packages,
