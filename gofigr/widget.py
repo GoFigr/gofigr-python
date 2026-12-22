@@ -297,7 +297,8 @@ class MinimalWidget(RevisionWidgetBase):
                     {logo_html}
 
                     <!-- View on GoFigr -->
-                    <a href='{self.revision.revision_url}' target="_blank" style="margin-top: auto; margin-bottom: auto;">View on GoFigr</a>
+                    <a href='{self.revision.revision_url}' target="_blank"
+                       style="margin-top: auto; margin-bottom: auto;">View on GoFigr</a>
                     </div>
 
                     <div id={self.alert_id} style="{ROW_STYLE + MESSAGE_STYLE}">
@@ -370,7 +371,8 @@ class AssetWidget(WidgetBase):
 
                             <div style="margin-top: auto; margin-bottom: auto;">
                                 <span style="font-weight: bold">Asset: </span>
-                                {self.get_link(self.rev)} {"(new revision)" if self.rev.is_new_revision else "(existing revision)"}.
+                                {self.get_link(self.rev)}
+                                {"(new revision)" if self.rev.is_new_revision else "(existing revision)"}.
                             </div>
                         </div>
 
