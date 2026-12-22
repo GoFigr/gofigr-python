@@ -120,6 +120,7 @@ class LiteClient(GoFigr):
 
     @property
     def sync(self):
+        """Asset sync needs the server, so Lite refuses it (and does not start a session for it)."""
         raise ValueError("GoFigr Lite is local-only. Asset sync is not supported.")
 
 

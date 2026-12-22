@@ -19,7 +19,7 @@ from uuid import UUID
 from gofigr.compat import get_ipython
 
 import gofigr
-from gofigr import GoFigr, API_URL
+from gofigr import GoFigr
 from gofigr.resolver import NOTEBOOK_NAME, NOTEBOOK_PATH
 from gofigr.publisher import Publisher, DEFAULT_ANNOTATORS, DEFAULT_BACKENDS, _mark_as_published, is_published, \
     is_suppressed, _has_tight_bbox_artifacts
@@ -28,7 +28,7 @@ import gofigr.reproducible
 from gofigr.profile import MeasureExecution
 from gofigr.resolver import NotebookResolver
 from gofigr.trap import GfDisplayPublisher, SuppressDisplayTrap
-from gofigr.utils import from_config_or_env
+from gofigr.settings import UNSET, Settings
 from gofigr.models import blake3
 from gofigr.widget import AssetWidget, DetailedWidget, StartupWidget
 
@@ -67,7 +67,8 @@ class _GoFigrExtension:
         else:
             self.resolver.try_resolve_immediate()
 
-        self.gf = None  # active GF object
+        self.session = None  # active Session: client, workspace, analysis and asset log
+        self.gf = None  # the same Session under its older name; it stands in for the client
         self.publisher = None  # current Publisher instance
         self.asset_log = asset_log if asset_log is not None else {}
         self.startup_widget_shown = False
@@ -102,7 +103,7 @@ class _GoFigrExtension:
         if self.publisher is None:
             return None
 
-        if isinstance(self.publisher.analysis, gofigr.NotebookName):
+        if gofigr.is_notebook_name(self.publisher.analysis):
             meta = self.resolver.metadata
 
             if meta is not None:
@@ -110,10 +111,9 @@ class _GoFigrExtension:
                 self.publisher.analysis = self.publisher.workspace.get_analysis(
                     name=notebook_name, create=True)
                 self.publisher.analysis.fetch()
-                self.gf._analysis = self.publisher.analysis
 
-                if self.gf._sync:
-                    self.gf._sync.process_deferred_syncs()
+                if self.session._sync is not None:
+                    self.session._sync.process_deferred_syncs()
 
         return self.publisher.analysis
 
@@ -291,12 +291,9 @@ def _get_extension_nocheck():
 
 
 
-@from_config_or_env("GF_", gofigr.find_config())
-def _should_auto_configure(auto_configure=True):
+def _should_auto_configure():
     """Check if auto-configure is enabled via env var, config file, or Databricks secrets."""
-    if isinstance(auto_configure, str):
-        return auto_configure.lower() == "true"
-    return bool(auto_configure)
+    return Settings.load().auto_configure
 
 
 def _load_ipython_extension(ip):
@@ -414,24 +411,27 @@ class JupyterPublisher(Publisher):
 
 
 # pylint: disable=too-many-arguments, too-many-locals
-@from_config_or_env("GF_", gofigr.find_config())
-def configure(username=None,
-              password=None,
-              api_key=None,
-              workspace=None,
-              analysis=gofigr.NotebookName(),
-              url=API_URL,
-              default_metadata=None, auto_publish=True,
+def configure(username=UNSET,
+              password=UNSET,
+              api_key=UNSET,
+              workspace=UNSET,
+              analysis=UNSET,
+              url=UNSET,
+              default_metadata=UNSET, auto_publish=UNSET,
               watermark=None, annotators=DEFAULT_ANNOTATORS,
-              notebook_name=None, notebook_path=None,
+              notebook_name=UNSET, notebook_path=UNSET,
               backends=DEFAULT_BACKENDS,
               widget_class=DetailedWidget,
-              save_pickle=True,
-              show_watermark=True,
-              auto_assign=False,
+              save_pickle=UNSET,
+              show_watermark=UNSET,
+              auto_assign=UNSET,
               _show_widget=True):
     """\
     Configures the Jupyter plugin for use.
+
+    Arguments whose default is UNSET are settings: left out, they are read from the environment (GF_<NAME>)
+    and the config file, then fall back to the defaults documented below (see gofigr.Settings). Passing
+    None for one stops that lookup.
 
     :param username: GoFigr username (if used instead of API key)
     :param password: GoFigr password (if used instead of API key)
@@ -463,22 +463,22 @@ def configure(username=None,
     # Clear stale state so that if configure() fails, the extension doesn't
     # appear ready (e.g. from a previous auto-configure that succeeded).
     extension.configured = False
+    extension.session = None
     extension.gf = None
     extension.publisher = None
     extension.startup_widget_shown = False
 
-    if isinstance(auto_publish, str):
-        auto_publish = auto_publish.lower() == "true"  # in case it's coming from an environment variable
-
-    if isinstance(auto_assign, str):
-        auto_assign = auto_assign.lower() == "true"
+    settings = Settings.load(username=username, password=password, api_key=api_key, url=url,
+                             workspace=workspace, analysis=analysis, default_metadata=default_metadata,
+                             auto_publish=auto_publish, auto_assign=auto_assign,
+                             notebook_name=notebook_name, notebook_path=notebook_path,
+                             save_pickle=save_pickle, show_watermark=show_watermark)
+    notebook_name, notebook_path = settings.notebook_name, settings.notebook_path
 
     with MeasureExecution("Login"):
-        gf = GoFigr(username=username, password=password, url=url, api_key=api_key,
-                    asset_log=extension.asset_log)
+        gf = GoFigr(settings=settings)
 
-    if default_metadata is None:
-        default_metadata = {}
+    default_metadata = dict(settings.default_metadata or {})
 
     if notebook_path is not None:
         default_metadata[NOTEBOOK_PATH] = notebook_path
@@ -495,33 +495,29 @@ def configure(username=None,
             method="configure_init", success=True,
             detail="manual notebook_name/notebook_path")
 
-    if str(analysis) == "NotebookName":  # str in case it's from config/env
-        analysis = gofigr.NotebookName()
-
-    worx = gf.find_workspace(workspace)
-    gf.workspace_id = worx.api_id
-    resolved_analysis = gf.find_analysis(worx, analysis)
-    gf._analysis = resolved_analysis
-    publisher = JupyterPublisher(gf,
-                                 workspace=worx,
-                                 analysis=resolved_analysis,
+    # In a notebook the analysis defaults to the notebook's own name
+    session = gofigr.Session(gf, settings=settings, asset_log=extension.asset_log,
+                             analysis=settings.analysis if settings.analysis is not None else gofigr.NotebookName())
+    publisher = JupyterPublisher(session=session,
                                  default_metadata=default_metadata,
                                  watermark=watermark,
                                  annotators=[make_annotator() for make_annotator in annotators],
                                  backends=backends,
                                  widget_class=widget_class,
-                                 save_pickle=save_pickle,
-                                 show_watermark=show_watermark,
-                                 auto_assign=auto_assign)
-    extension.gf = gf
+                                 save_pickle=settings.save_pickle,
+                                 show_watermark=settings.show_watermark,
+                                 auto_assign=settings.auto_assign)
+    extension.session = session
+    extension.gf = session
     extension.publisher = publisher
-    extension.auto_publish = auto_publish
+    extension.auto_publish = settings.auto_publish
     extension.resolver._loader_shown = False
     extension.configured = True
 
     extension.resolve_analysis()
 
-    extension.shell.user_ns["gf"] = gf
+    # A Session answers to everything the client does, plus open(), the read_* readers and sync
+    extension.shell.user_ns["gf"] = session
 
     if _show_widget and extension.is_ready:
         StartupWidget(extension).show()
@@ -574,7 +570,7 @@ def publish(fig=None, backend=None, **kwargs):
 
 @require_configured
 def get_gofigr():
-    """Gets the active GoFigr object."""
+    """Gets the active Session, which can be used as a GoFigr client."""
     return get_extension().gf
 
 

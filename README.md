@@ -121,6 +121,15 @@ Instead of using a configuration file, you can set environment variables:
 - `GF_URL`: API URL (default: `https://api.gofigr.io`)
 - `GF_AUTO_PUBLISH`: `true` or `false`
 
+### How Settings Are Resolved
+
+Every setting is looked up in the same order: an argument in your code, then the environment variable, then the configuration file, then the built-in default. This is the same in notebooks and in scripts. To see the value of each setting and where it came from (secrets are masked):
+
+```python
+from gofigr import Settings
+print(Settings.load())
+```
+
 ---
 
 ## Using GoFigr in Jupyter
@@ -266,12 +275,13 @@ print("Figure published!")
 If you've run `gfconfig`, the publisher will automatically use your saved API key. Alternatively, you can specify it explicitly:
 
 ```python
+from gofigr import GoFigr
 from gofigr.publisher import Publisher
 
 pub = Publisher(
+    GoFigr(api_key="your-api-key-here"),  # pragma: allowlist secret
     workspace="My Workspace",
-    analysis="Script Analysis",
-    api_key="your-api-key-here"  # pragma: allowlist secret
+    analysis="Script Analysis"
 )
 ```
 
@@ -320,7 +330,7 @@ GoFigr provides powerful asset tracking capabilities that automatically version 
 
 ### Understanding Asset Sync
 
-The `AssetSync` class provides drop-in replacements for file reading operations that:
+A GoFigr *session* knows which workspace and analysis your work goes to, and keeps a log of the data files you read. It provides drop-in replacements for file reading operations that:
 1. Calculate checksums for your data files
 2. Upload new or changed files to GoFigr
 3. Track which data versions were used in your analysis
@@ -328,11 +338,11 @@ The `AssetSync` class provides drop-in replacements for file reading operations 
 
 ### Using Data Reading Methods
 
-After initializing a GoFigr client, you can use data reading methods like `gf.read_csv()`, `gf.read_excel()`, etc., instead of pandas methods. These automatically sync and track your data assets.
+With a session, you can use data reading methods like `gf.read_csv()`, `gf.read_excel()`, etc., instead of pandas methods. These automatically sync and track your data assets. Assets are stored in the same workspace and analysis the session publishes figures to, and every figure published afterwards is linked to the assets read before it.
 
 #### In Jupyter
 
-When you use `%load_ext gofigr`, a `gf` object is automatically available in your namespace:
+When you use `%load_ext gofigr`, a `gf` object (the notebook's session) is automatically available in your namespace:
 
 ```python
 %load_ext gofigr
@@ -348,13 +358,14 @@ print(df.attrs.get('_gofigr_revision'))  # Shows the asset revision ID
 
 #### In Scripts
 
-In standalone scripts, initialize a GoFigr client first:
+In standalone scripts, start a session first:
 
 ```python
-from gofigr import GoFigr
+import gofigr
 
-# Initialize client
-gf = GoFigr()  # Uses credentials from gfconfig or environment variables
+# Credentials and the default workspace come from gfconfig or environment variables.
+# The analysis defaults to the name of the script; pass workspace= or analysis= to choose.
+gf = gofigr.init()
 
 # Use data reading methods - they work just like pandas methods
 df = gf.read_csv('data/penguins.csv')
@@ -387,8 +398,8 @@ You can also manually sync assets without reading them:
 gf.sync.sync('data/penguins.csv')
 
 # In scripts
-from gofigr import GoFigr
-gf = GoFigr()
+import gofigr
+gf = gofigr.init()
 gf.sync.sync('data/penguins.csv')
 ```
 
@@ -408,8 +419,8 @@ with gf.sync.open('data/raw_data.txt', 'r') as f:
     content = f.read()
 
 # In scripts
-from gofigr import GoFigr
-gf = GoFigr()
+import gofigr
+gf = gofigr.init()
 with gf.sync.open('data/raw_data.txt', 'r') as f:
     content = f.read()
 ```
