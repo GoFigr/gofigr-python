@@ -9,21 +9,25 @@ import contextlib
 import dataclasses
 import inspect
 import logging
+import os
+import sys
 import warnings
+from collections import namedtuple
 from json import dumps as json_dumps
 
 import requests
 from PIL import Image
-from requests import Session
+from requests import Session as HttpSession
 
+from gofigr.compat import get_ipython
 from gofigr.exceptions import UnauthorizedError, MethodNotAllowedError, ReadOnlyError
 from gofigr.models import *
-from gofigr.utils import from_config_or_env, try_parse_uuid4
+from gofigr.settings import API_URL, UNSET, Settings, Source, find_config  # pylint: disable=unused-import
+from gofigr.utils import try_parse_uuid4
 from gofigr.widget import AssetWidget
 
 LOGGER = logging.getLogger(__name__)
 
-API_URL = "https://api.gofigr.io"
 API_VERSION = "v1.4.1"
 
 APP_URL = "https://gofigr.io"
@@ -31,6 +35,10 @@ APP_URL = "https://gofigr.io"
 PANDAS_READERS = ["read_csv", "read_excel", "read_json", "read_html", "read_parquet", "read_feather",
                   "read_hdf", "read_pickle", "read_sas"]
 REVISION_ATTR = "_gofigr_revision"
+
+# What the client used to carry and a Session carries now (see GoFigr.__getattr__)
+MOVED_TO_SESSION = frozenset(["sync", "open", "asset_log", "workspace_id", "analysis_id", "analysis_pending",
+                              *PANDAS_READERS])
 
 
 def assert_one(elements, error_none=None, error_many=None):
@@ -132,38 +140,6 @@ class UserInfo:
         return str(self) == str(other)
 
 
-def find_config(current_dir=None, filename=".gofigr"):
-    """\
-    Recursively searches for the GoFigr configuration file starting in current_dir, then walking up
-    the directory hierarchy. If one is not found, we then check the user's home directory.
-
-    :param current_dir: start directory. Defaults to current directory.
-    :param filename: filename to look for. Defaults to .gofigr.
-    :return: path if found, or None
-
-    """
-    if current_dir is None:
-        current_dir = os.getcwd()
-
-    while True:
-        file_path = os.path.join(current_dir, filename)
-        if os.path.exists(file_path):
-            return os.path.abspath(file_path)
-
-        # Move to the parent directory
-        parent_dir = os.path.dirname(current_dir)
-
-        # If we've reached the root directory and haven't found the file, stop
-        if parent_dir == current_dir:
-            break
-
-        current_dir = parent_dir
-
-    # If we still haven't found the file, use the default
-    default_path = os.path.join(os.environ['HOME'], filename)
-    return default_path if os.path.exists(default_path) else None
-
-
 # pylint: disable=too-many-instance-attributes, too-many-public-methods
 class GoFigr:
     """\
@@ -172,41 +148,41 @@ class GoFigr:
 
     """
 
-    @from_config_or_env("GF_", find_config())
     def __init__(self,
-                 username=None,
-                 password=None,
-                 api_key=None,
-                 url=API_URL,
+                 username=UNSET,
+                 password=UNSET,
+                 api_key=UNSET,
+                 url=UNSET,
                  authenticate=True,
-                 workspace_id=None,
                  anonymous=False,
-                 asset_log=None,
-                 read_only=False):
+                 read_only=False,
+                 settings=None):
         """\
 
         :param username: username to connect with
         :param password: password for authentication
         :param api_key: API key for authentication (specify instead of username & password)
         :param url: API URL
+        :param settings: Settings to take the credentials and URL from. Defaults to Settings.load(), which
+               reads the environment and the config file. Any of the four arguments above that is given
+               overrides it; None counts as given (api_key=None means "no API key").
         :param authenticate: whether to authenticate right away. If False, authentication will happen during
         the first request.
-        :param workspace_id: workspace ID to use for data syncing. Defaults to primary workspace.
         :param anonymous: True for anonymous access. Default False.
-        :param asset_log: log of assets referenced by this instance
         :param read_only: if True, any non-GET request raises ReadOnlyError. Best-effort guard for
                           agent/tool use where the client must not mutate anything.
 
+        The client holds no workspace, analysis or asset log: where things go is the business of a Session.
+
         """
-        self.service_url = url
-        self.username = username
-        self.password = password
-        self.api_key = api_key
+        given = {"username": username, "password": password, "api_key": api_key, "url": url}
+        self.settings = settings.replace(**given) if settings is not None else Settings.load(**given)
+        self.service_url = self.settings.url
+        self.username = self.settings.username
+        self.password = self.settings.password
+        self.api_key = self.settings.api_key
         self.anonymous = anonymous
         self.read_only = read_only
-        self.workspace_id = workspace_id
-        self._analysis = None
-        self.asset_log = asset_log if asset_log is not None else {}
         self._primary_workspace = None
         self._server_info = None
 
@@ -218,35 +194,22 @@ class GoFigr:
             self.authenticate()
 
         self._bind_models()
-        self._bind_readers()
 
-        self._sync = None
+    def __getattr__(self, name):
+        # Only reached for attributes the client does not have. Data sync and its state used to live here;
+        # for scripts written against that, forward to this client's default session.
+        if name not in MOVED_TO_SESSION:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 
-    @property
-    def analysis_id(self):
-        """Returns the analysis API ID, or None if analysis is pending or unset."""
-        if self._analysis is not None and not isinstance(self._analysis, NotebookName):
-            return self._analysis.api_id
-        return None
+        hint = (f"GoFigr.{name} has moved to the session, which knows the workspace and analysis to use: "
+                f"session = gofigr.init(), then session.{name}.")
+        try:
+            session = _DEFAULT_SESSION if getattr(_DEFAULT_SESSION, "gf", None) is self else init(gf=self)
+        except ValueError as e:  # no analysis to default to
+            raise AttributeError(f"{hint} ({e})") from e
 
-    @property
-    def analysis_pending(self):
-        """Returns True if analysis is a NotebookName that hasn't been resolved yet."""
-        return isinstance(self._analysis, NotebookName)
-
-    @property
-    def sync(self):
-        """Returns the default AssetSync object"""
-        if not self._sync:
-            self._sync = AssetSync(self,
-                                      workspace_id=self.workspace_id,
-                                      asset_log=self.asset_log)
-
-        return self._sync
-
-    def open(self, *args, **kwargs):
-        """Opens a file using the default DataSync object"""
-        return self.sync.open(*args, **kwargs)
+        warnings.warn(hint, DeprecationWarning, stacklevel=2)
+        return getattr(session, name)
 
     @property
     def app_url(self):
@@ -347,7 +310,7 @@ class GoFigr:
         """\
         Convenience function for making HTTP requests.
 
-        :param method: one of Session methods: Session.get, Session.post, etc.
+        :param method: one of Session methods: HttpSession.get, HttpSession.post, etc.
         :param endpoint: relative API endpoint
         :param throw_exception: whether to check response status against expected_status and throw an exception
         :param expected_status: list of acceptable response status codes
@@ -358,7 +321,7 @@ class GoFigr:
 
         """
         # pylint: disable=too-many-branches
-        if self.read_only and method is not Session.get:
+        if self.read_only and method is not HttpSession.get:
             raise ReadOnlyError(f"This GoFigr client is read-only; refusing {getattr(method, '__name__', method)} "
                                 f"on {endpoint}")
         if not absolute_url:
@@ -400,30 +363,30 @@ class GoFigr:
             rqst.close()
 
     def _get(self, endpoint, throw_exception=True, **kwargs):
-        return self._request(Session.get, endpoint, throw_exception=throw_exception, **kwargs)
+        return self._request(HttpSession.get, endpoint, throw_exception=throw_exception, **kwargs)
 
     def _post(self, endpoint, json, throw_exception=True, **kwargs):
-        return self._request(Session.post, endpoint, json=json, throw_exception=throw_exception, **kwargs)
+        return self._request(HttpSession.post, endpoint, json=json, throw_exception=throw_exception, **kwargs)
 
     def _patch(self, endpoint, json, throw_exception=True, **kwargs):
-        return self._request(Session.patch, endpoint, json=json, throw_exception=throw_exception, **kwargs)
+        return self._request(HttpSession.patch, endpoint, json=json, throw_exception=throw_exception, **kwargs)
 
     def _put(self, endpoint, json, throw_exception=True, **kwargs):
-        return self._request(Session.put, endpoint, json=json, throw_exception=throw_exception, **kwargs)
+        return self._request(HttpSession.put, endpoint, json=json, throw_exception=throw_exception, **kwargs)
 
     def _delete(self, endpoint, throw_exception=True, **kwargs):
-        return self._request(Session.delete, endpoint, throw_exception=throw_exception,
+        return self._request(HttpSession.delete, endpoint, throw_exception=throw_exception,
                              expected_status=HTTPStatus.NO_CONTENT, **kwargs)
 
     # Method-string -> requests.Session callable. The underlying
-    # _request() takes a callable (Session.get etc.); request() takes a
+    # _request() takes a callable (HttpSession.get etc.); request() takes a
     # method string so external callers don't need to import Session.
     _HTTP_METHODS = {
-        'GET': Session.get,
-        'POST': Session.post,
-        'PUT': Session.put,
-        'PATCH': Session.patch,
-        'DELETE': Session.delete,
+        'GET': HttpSession.get,
+        'POST': HttpSession.post,
+        'PUT': HttpSession.put,
+        'PATCH': HttpSession.patch,
+        'DELETE': HttpSession.delete,
     }
 
     # pylint: disable=too-many-arguments
@@ -569,8 +532,15 @@ class GoFigr:
                             data={'username': self.username, 'password': self.password},
                             allow_redirects=False)
 
-            if rsp.status_code != 200:
-                raise RuntimeError("Authentication failed")
+            if rsp.status_code in (HTTPStatus.BAD_REQUEST, HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+                raise RuntimeError(f"Authentication failed (HTTP {rsp.status_code}): "
+                                   f"the server at {self.service_url} did not accept the username and password.")
+            if rsp.status_code != HTTPStatus.OK:
+                # Not a verdict on the credentials: the server never got as far as checking them
+                state = "It may be down or still starting up." if rsp.status_code >= 500 else \
+                    "Please check the API URL."
+                raise RuntimeError(f"Could not log in: the server at {self.service_url} answered "
+                                   f"HTTP {rsp.status_code}. {state}")
 
             self._refresh_token = rsp.json()['refresh']
             self._access_token = rsp.json()['access']
@@ -642,7 +612,7 @@ class GoFigr:
             raise ValueError("Please specify a workspace")
         elif isinstance(query, gf_Analysis):
             return query
-        elif isinstance(query, NotebookName):
+        elif is_notebook_name(query):
             return query  # will be set by the Jupyter extension
         elif isinstance(query, str):
             if api_id is not None:
@@ -695,14 +665,14 @@ class GoFigr:
         """\
         Finds a workspace.
 
-        :param query: gf.Workspace, UUID string, ApiId, or FindByName
+        :param query: gf.Workspace, UUID string, ApiId, or FindByName. None means the account's own default:
+               the primary workspace. A configured default workspace is the Session's business, not the client's.
         :return: gf.Workspace object
 
         """
         api_id = try_parse_uuid4(query)
 
         if query is None:
-            # Use default workspace
             if self.primary_workspace is not None:
                 return self.primary_workspace
             elif len(self.workspaces) == 1:  # this will happen if we're using a scoped API token
@@ -789,15 +759,6 @@ class GoFigr:
         self._primary_workspace = pw
         return self._primary_workspace
 
-    def _bind_readers(self):
-        def _bind_one(name):
-            # pylint: disable=unnecessary-lambda
-            setattr(self, name, lambda *args, **kwargs: getattr(self.sync, name)(*args, **kwargs))
-
-        for name in PANDAS_READERS:
-            _bind_one(name)
-
-
 def load_ipython_extension(ip):
     """\
     Loads the Jupyter extension. Present here so that we can do "%load_ext gofigr" without having to refer
@@ -815,25 +776,35 @@ def load_ipython_extension(ip):
 class AssetSync:
     """Provides drop-in replacements for open, read_xlsx, read_csv which version the data with the GoFigr service."""
 
-    def __init__(self, gf, workspace_id=None, asset_log=None):
+    def __init__(self, session):
         """\
 
-        :param gf: GoFigr instance
-        :param workspace_id: workspace to sync under
-        :param asset_log: dictionary of data revision IDs -> data revision objects
+        :param session: Session to sync under. Its workspace and analysis are where assets go, and its asset log
+               is where they are recorded, so every figure the session publishes links the assets it read.
         """
-        self.gf = gf
-        self.workspace_id = workspace_id or self.gf.primary_workspace.api_id
-        self.asset_log = asset_log if asset_log is not None else {}
+        if not is_session(session):
+            raise TypeError("AssetSync takes a Session, which says which workspace and analysis to sync under: "
+                            "gofigr.Session(gf).sync")
+
+        self.session = session
+        self.gf = session.gf
         self.deferred_syncs = []
         self._bind_readers()
 
-        logging.debug(f"Using workspace ID {self.workspace_id}")
+    @property
+    def workspace_id(self):
+        """API ID of the session's workspace."""
+        return self.session.workspace.api_id
 
     @property
     def analysis_id(self):
-        """Returns the analysis ID from the parent GoFigr instance."""
-        return self.gf.analysis_id
+        """API ID of the session's analysis, or None while it is pending or unset."""
+        return self.session.analysis_id
+
+    @property
+    def asset_log(self):
+        """The session's asset log: asset API ID -> the revision of it that was read."""
+        return self.session.asset_log
 
     @property
     def revisions(self):
@@ -931,7 +902,7 @@ class AssetSync:
         :return: AssetRevision instance
 
         """
-        if self.gf.analysis_pending:
+        if self.session.analysis_pending:
             logging.debug(f"Analysis pending, deferring sync for {pathlike}")
             self.deferred_syncs.append(pathlike)
             return None
@@ -1049,10 +1020,210 @@ class AssetSync:
 
 
 
+def is_session(obj):
+    """\
+    True if obj is a Session. Use this in place of isinstance: %reload_ext gofigr re-creates the classes in
+    this module, so a session made before the reload is not an instance of the Session class made after it.
+    """
+    return getattr(obj, "_gofigr_kind", None) == "session"
+
+
+def is_notebook_name(obj):
+    """True if obj is a NotebookName marker. Safe across %reload_ext gofigr, like is_session."""
+    return getattr(obj, "_gofigr_kind", None) == "notebook_name"
+
+
+class Session:
+    """\
+    A client plus where its work goes: one workspace, one analysis, and the log of assets read so far.
+
+    This is the single holder of that context. A Publisher and an AssetSync both take a session and have no
+    workspace or analysis of their own, so the figures a session publishes and the assets it syncs always land
+    in the same place, and every figure links the assets that were read before it.
+
+    Anything the session does not define is looked up on the client, so a session can be used wherever a
+    GoFigr client is expected: session.Revision(...), session.workspaces, and so on.
+
+    """
+
+    _gofigr_kind = "session"
+
+    def __init__(self, gf=None, workspace=None, analysis=None, asset_log=None, settings=None):
+        """\
+
+        :param gf: GoFigr client. Defaults to a new one made from the settings.
+        :param workspace: gf.Workspace, API ID, workspace name, ApiId or FindByName. If None, the workspace
+               in the settings (GF_WORKSPACE, or the "workspace" entry gfconfig writes) and failing that the
+               account's primary workspace.
+        :param analysis: gf.Analysis, API ID, analysis name, ApiId, FindByName or NotebookName. If None, the
+               analysis in the settings (GF_ANALYSIS or the config file) and failing that the name of the
+               running script.
+        :param asset_log: dictionary to record assets in: asset API ID -> revision read. Defaults to a new one.
+        :param settings: Settings to use. Defaults to the client's, so that one program resolves its
+               configuration once; Settings() uses the built-in defaults only.
+
+        """
+        self.gf = gf if gf is not None else GoFigr(settings=settings)
+        self.settings = settings or getattr(self.gf, "settings", None) or Settings.load()
+        self.asset_log = asset_log if asset_log is not None else {}
+        self._sync = None
+        self._publisher = None
+
+        self.workspace = self._resolve_workspace(workspace)
+        self.analysis = self._resolve_analysis(analysis if analysis is not None else self.settings.analysis)
+
+        for name in PANDAS_READERS:
+            self._bind_reader(name)
+
+    def __getattr__(self, name):
+        # Only reached for attributes the session does not define: hand those to the client.
+        if name.startswith("__") or "gf" not in self.__dict__:
+            raise AttributeError(name)
+        return getattr(self.__dict__["gf"], name)
+
+    def _resolve_workspace(self, workspace):
+        """An argument wins. Otherwise the workspace in the settings, which must be one this account can use."""
+        if workspace is not None:
+            return self.gf.find_workspace(workspace).fetch()
+
+        configured = self.settings.workspace
+        if configured is None:
+            return self.gf.find_workspace(None).fetch()
+        if not isinstance(configured, str):  # a Workspace, ApiId or FindByName passed as a setting
+            return self.gf.find_workspace(configured).fetch()
+
+        if try_parse_uuid4(configured) is not None:
+            matches = [wx for wx in self.gf.workspaces if wx.api_id == configured.lower()]
+        else:
+            matches = [wx for wx in self.gf.workspaces if wx.name == configured]
+
+        if len(matches) != 1:
+            # Typical cause: credentials for one account or server, and a config file written for another.
+            # Publishing somewhere other than the configured workspace would be worse than stopping.
+            problem = "is not among the workspaces this account can access" if len(matches) == 0 \
+                else f"matches {len(matches)} workspaces; use its API ID"
+            raise ValueError(f'The default workspace "{configured}", set by {self.settings.where("workspace")}, '
+                             f'{problem}. Pass workspace=... or change the setting.')
+        return matches[0].fetch()
+
+    def _resolve_analysis(self, analysis):
+        """None means the running script; the string form of NotebookName comes from the environment."""
+        if analysis is None:
+            script = sys.argv[0] if sys.argv else ""
+            if get_ipython() is not None or not script or not os.path.isfile(script):
+                raise ValueError("Please specify an analysis: there is no running script to name it after.")
+            analysis = os.path.splitext(os.path.basename(script))[0]
+        elif str(analysis) == "NotebookName":
+            analysis = NotebookName()
+
+        return self.gf.find_analysis(self.workspace, analysis)
+
+    def at(self, workspace=None, analysis=None):
+        """\
+        Returns a session on the same client and asset log that publishes and syncs somewhere else.
+
+        :param workspace: workspace of the new session. Defaults to this session's.
+        :param analysis: analysis of the new session. Defaults to this session's, unless the workspace changes:
+               then it is required, because an analysis belongs to one workspace.
+        :return: Session
+
+        """
+        if workspace is not None and analysis is None:
+            raise ValueError("Please specify the analysis to use in the other workspace")
+        return Session(self.gf,
+                       workspace=workspace if workspace is not None else self.workspace,
+                       analysis=analysis if analysis is not None else self.analysis,
+                       asset_log=self.asset_log, settings=self.settings)
+
+    @property
+    def workspace_id(self):
+        """API ID of the session's workspace."""
+        return self.workspace.api_id
+
+    @property
+    def analysis_id(self):
+        """API ID of the session's analysis, or None while it is pending or unset."""
+        if self.analysis is not None and not self.analysis_pending:
+            return self.analysis.api_id
+        return None
+
+    @property
+    def analysis_pending(self):
+        """True while the analysis is the notebook's name and that name is not known yet."""
+        return is_notebook_name(self.analysis)
+
+    @property
+    def sync(self):
+        """The session's AssetSync: versions files with GoFigr as they are read."""
+        if self._sync is None:
+            self._sync = AssetSync(self)
+        return self._sync
+
+    def open(self, *args, **kwargs):
+        """Drop-in replacement for open() which versions the file with GoFigr. See AssetSync.open."""
+        return self.sync.open(*args, **kwargs)
+
+    def _bind_reader(self, name):
+        # pylint: disable=unnecessary-lambda
+        setattr(self, name, lambda *args, **kwargs: getattr(self.sync, name)(*args, **kwargs))
+
+    @property
+    def publisher(self):
+        """The session's Publisher, created with default options the first time it is needed."""
+        if self._publisher is None:
+            from gofigr.publisher import Publisher  # pylint: disable=import-outside-toplevel, cyclic-import
+            self._publisher = Publisher(session=self)
+        return self._publisher
+
+    @publisher.setter
+    def publisher(self, value):
+        self._publisher = value
+
+    def publish(self, *args, **kwargs):
+        """Publishes a figure to the session's analysis. See Publisher.publish for the arguments."""
+        return self.publisher.publish(*args, **kwargs)
+
+
+_DEFAULT_SESSION = None
+
+
+def init(**kwargs):
+    """\
+    Starts the default session for a script: gofigr.init(), then session.publish(fig) and session.read_csv(path).
+    Takes the arguments of Session. Calling it again replaces the default session.
+
+    :return: Session
+
+    """
+    global _DEFAULT_SESSION  # pylint: disable=global-statement
+    _DEFAULT_SESSION = Session(**kwargs)
+    return _DEFAULT_SESSION
+
+
+def get_session():
+    """\
+    Returns the active session: the notebook's if the Jupyter extension is configured, else the one started
+    with gofigr.init().
+
+    :return: Session, or None if there is none
+
+    """
+    try:
+        from gofigr.jupyter import _get_extension_nocheck  # pylint: disable=import-outside-toplevel, cyclic-import
+        ext = _get_extension_nocheck()
+        if ext is not None and ext.configured and ext.session is not None:
+            return ext.session
+    except Exception:  # pylint: disable=broad-exception-caught
+        pass  # no IPython shell
+    return _DEFAULT_SESSION
+
+
 class NotebookName:
     """\
     Used as argument to configure() to specify that we want the analysis name to default to the name of the notebook
     """
+    _gofigr_kind = "notebook_name"
+
     def __repr__(self):
         return "NotebookName"
 

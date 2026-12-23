@@ -368,7 +368,7 @@ class DefaultWatermark:
         :return: PIL.Image containing the watermarked image
 
         """
-        # Subclasses (e.g. gofigr.lite) may override get_watermark without
+        # Subclasses written before scaling may override get_watermark without
         # the scale parameter — fall back to unscaled for those.
         if 'scale' in inspect.signature(self.get_watermark).parameters:
             watermark = self.get_watermark(revision, scale=self.image_scale(image.width))

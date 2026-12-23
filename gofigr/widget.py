@@ -12,7 +12,6 @@ from uuid import uuid4
 import humanize
 
 from gofigr.compat import get_ipython, HTML, ipython_display
-from gofigr.resolver import NOTEBOOK_NAME
 
 from gofigr.utils import read_resource_b64, read_resource_text
 
@@ -298,7 +297,8 @@ class MinimalWidget(RevisionWidgetBase):
                     {logo_html}
 
                     <!-- View on GoFigr -->
-                    <a href='{self.revision.revision_url}' target="_blank" style="margin-top: auto; margin-bottom: auto;">View on GoFigr</a>
+                    <a href='{self.revision.revision_url}' target="_blank"
+                       style="margin-top: auto; margin-bottom: auto;">View on GoFigr</a>
                     </div>
 
                     <div id={self.alert_id} style="{ROW_STYLE + MESSAGE_STYLE}">
@@ -345,48 +345,6 @@ class StartupWidget(WidgetBase):
                     </div>"""))
 
 
-class LiteStartupWidget(WidgetBase):
-    """Generates a GoFigr startup widget"""
-
-    def __init__(self, extension):
-        super().__init__()
-        self.extension = extension
-
-    def show(self):
-        """Renders this widget in Jupyter by generating the HTML/JS & calling display()"""
-        logo_b64 = self.get_logo_b64()
-        logo_html = f"""<img src="data:image/png;base64,{logo_b64}" alt="GoFigr.io logo"
-            style='width: 2rem; height: 2rem; margin-right: 0.5rem;'/>"""
-
-        resolver = getattr(self.extension, 'resolver', None)
-        meta = resolver.metadata if resolver is not None else None
-        if meta is None:
-            notebook_name = "N/A"
-        else:
-            notebook_name = meta.get(NOTEBOOK_NAME, "N/A")
-
-        return display(HTML(f"""
-                    <div style="{WIDGET_STYLE}">
-                        <div style="{ROW_STYLE + "margin-bottom: 0.0rem"}">
-                            <!-- Logo -->
-                            {logo_html}
-
-                            <div style="margin-top: auto; margin-bottom: auto;">
-                                <span style="font-weight: bold">GoFigr Lite active. Notebook: </span>
-                                <code>{notebook_name}</code>.
-                            </div>
-                        </div>
-
-                        <div style="{ROW_STYLE + "margin-bottom: 0.0rem; margin-top: 1.0rem"}">
-                            <span>GoFigr Lite adds annotation to your figures but does not publish them to our servers. To experience
-                            full functionality, consider using the full GoFigr extension. See
-                            <a href="https://gofigr.io/gofigr-lite/">this page</a> for details.
-                            </span>
-                        </div>
-
-                    </div>"""))
-
-
 class AssetWidget(WidgetBase):
     """Generates a GoFigr startup widget"""
     def __init__(self, rev):
@@ -413,7 +371,8 @@ class AssetWidget(WidgetBase):
 
                             <div style="margin-top: auto; margin-bottom: auto;">
                                 <span style="font-weight: bold">Asset: </span>
-                                {self.get_link(self.rev)} {"(new revision)" if self.rev.is_new_revision else "(existing revision)"}.
+                                {self.get_link(self.rev)}
+                                {"(new revision)" if self.rev.is_new_revision else "(existing revision)"}.
                             </div>
                         </div>
 

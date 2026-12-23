@@ -22,7 +22,8 @@ import PIL
 from gofigr.compat import get_ipython, ipython_display as display, ipython_update_display, \
     PY3DMOL_AVAILABLE, PLOTNINE_AVAILABLE
 
-from gofigr import GoFigr, MeasureExecution, NotebookName
+import gofigr
+from gofigr import MeasureExecution, is_notebook_name, is_session
 from gofigr.annotators import CellIdAnnotator, SystemAnnotator, CellCodeAnnotator, \
     PipFreezeAnnotator, NotebookMetadataAnnotator, EnvironmentAnnotator, BackendAnnotator, HistoryAnnotator, \
     GitAnnotator, Annotator, ScriptAnnotator, IPythonAnnotator
@@ -171,10 +172,16 @@ class Publisher:
                  clear=False,
                  save_pickle=True,
                  widget_class=DetailedWidget,
-                 auto_assign=False):
+                 auto_assign=False,
+                 session=None):
         """
 
-        :param gf: GoFigr instance
+        :param gf: GoFigr client or Session. Not needed when session is given.
+        :param workspace: workspace to publish to, if not the session's. See Session for the accepted forms.
+        :param analysis: analysis to publish to, if not the session's. See Session for the accepted forms.
+        :param session: Session to publish through. The publisher takes its client, workspace, analysis and
+               asset log from it. If omitted, one is made from gf, workspace and analysis; with no gf either,
+               the active session (see gofigr.get_session) supplies the client and the asset log.
         :param annotators: revision annotators
         :param backends: figure backends, e.g. MatplotlibBackend
         :param watermark: watermark generator, e.g. QRWatermark()
@@ -190,7 +197,10 @@ class Publisher:
                to the correct figure based on image content. Default False.
 
         """
-        self.gf = gf or GoFigr()
+        self.session = self._make_session(session if session is not None else gf, workspace, analysis)
+        self.gf = self.session.gf
+        if self.session._publisher is None:  # pylint: disable=protected-access
+            self.session.publisher = self  # session.publish() then goes through this publisher
         self.watermark = watermark or DefaultWatermark()
         self.show_watermark = show_watermark
         self.annotators = [_make_annotator(ann) for ann in (annotators or DEFAULT_ANNOTATORS)]
@@ -202,9 +212,6 @@ class Publisher:
         self.save_pickle = save_pickle
         self.widget_class = widget_class
         self.auto_assign = auto_assign
-
-        self.workspace = self.gf.find_workspace(workspace).fetch()
-        self.analysis = self.gf.find_analysis(self.workspace, analysis)
 
         # Reserve a short ID prefix for compact QR codes
         self._short_id_prefix = None
@@ -225,6 +232,36 @@ class Publisher:
                 )
                 self.auto_assign = False
 
+    @staticmethod
+    def _make_session(source, workspace, analysis):
+        """Turns the constructor's arguments into the one Session the publisher works through."""
+        if source is None:
+            source = gofigr.get_session()  # share the active session's client and asset log, if there is one
+
+        if is_session(source):
+            if workspace is None and analysis is None:
+                return source
+            return source.at(workspace=workspace, analysis=analysis)
+
+        # Only what was given is passed on, so that Session can fill in the rest from the configuration
+        given = {name: value for name, value in (("workspace", workspace), ("analysis", analysis))
+                 if value is not None}
+        return gofigr.Session(gf=source, **given)  # looked up now: the class changes on %reload_ext
+
+    @property
+    def workspace(self):
+        """The session's workspace."""
+        return self.session.workspace
+
+    @property
+    def analysis(self):
+        """The session's analysis. Assigning it re-points the whole session, asset sync included."""
+        return self.session.analysis
+
+    @analysis.setter
+    def analysis(self, value):
+        self.session.analysis = value
+
     def _next_short_id(self):
         """Generate the next short ID using the reserved prefix, or None if unavailable."""
         if self._short_id_prefix is None:
@@ -238,7 +275,7 @@ class Publisher:
                   "https://gofigr.io/docs/gofigr-python/latest/gofigr.html#gofigr.jupyter.configure.",
                   file=sys.stderr)
             return None
-        elif isinstance(self.analysis, NotebookName):
+        elif is_notebook_name(self.analysis):
             print("Your analysis is set to the name of this notebook, but the name could "
                   "not be inferred. Please call "
                   "configure(...) and specify the analysis manually. See "
@@ -387,7 +424,7 @@ class Publisher:
         # Add data annotations
         rev.assets = [self.gf.AssetLinkedToFigure(figure_revision=rev,
                                                   asset_revision=data_rev,
-                                                  use_type="indirect") for data_rev in self.gf.sync.revisions]
+                                                  use_type="indirect") for data_rev in self.session.asset_log.values()]
         return rev
 
     def _prepare_files(self, gf, files):

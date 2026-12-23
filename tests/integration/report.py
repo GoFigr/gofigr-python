@@ -103,15 +103,6 @@ _TEST_COLUMNS = ['number_of_revisions',
                 'backend',
                 'history']
 
-_LITE_TEST_COLUMNS = ['notebook_name',
-                     'notebook_path',
-                     'extension_version',
-                     'metadata',
-                     'comm',
-                     'title',
-                     'image_not_null',
-                     'image_type_check']
-
 _COLUMN_ORDER = ['name',
                 'platform',
                 'service',
@@ -136,16 +127,12 @@ _COLUMN_ORDER = ['name',
 def get_columns(test):
     if test == "full":
         return _TEST_COLUMNS
-    elif test == "lite":
-        return _LITE_TEST_COLUMNS
     else:
         raise ValueError(test)
 
 
 def get_column_order(test):
     if test == "full":
-        return _COLUMN_ORDER + get_columns(test)
-    elif test == "lite":
         return _COLUMN_ORDER + get_columns(test)
     else:
         raise ValueError(test)
@@ -214,10 +201,7 @@ def summarize_results(df, test):
 
 def summarize_all(path, single, results_name):
     """Finds all integration tests in a directory, summarizes them, and returns the combined dataframe"""
-    if 'lite' in results_name:
-        test = "lite"
-    else:
-        test = "full"
+    test = "full"
 
     frames = []
     summary_frames = []
@@ -228,12 +212,6 @@ def summarize_all(path, single, results_name):
         summary_frames.append(summarize_results(df, test))
     else:
         for name in os.listdir(path):
-            if test == 'lite' and 'lite' not in name:
-                continue
-
-            if test == "full" and 'lite' in name:
-                continue
-
             full = os.path.join(path, name)
             if os.path.isdir(full):
                 print(f"{name}...")

@@ -19,7 +19,7 @@ import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, get_type_hints
 
-from gofigr import ApiId, FindByName
+from gofigr import ApiId, FindByName, get_session
 from gofigr.cleanroom import (Param, SliderParam, DropdownParam, CheckboxParam,  # pylint: disable=unused-import  # noqa: F401
                                TextParam, StaticParam, infer_param)
 from gofigr.utils import read_resource_text
@@ -689,19 +689,11 @@ def reproducible(_func: Optional[Callable] = None,  # pylint: disable=too-many-s
             # FindByName and ApiId are always available so publish(target=...)
             # can be called idiomatically inside the sandbox. The studio's
             # Pyodide worker injects the same names for browser re-execution.
-            # Auto-inject publish() from the active jupyter extension if no
-            # publisher was explicitly provided. This matches the R reproducible()
-            # behavior, where publish() is always available inside the sandbox.
+            # Auto-inject publish() from the active session (the notebook's, or the one a script
+            # started with gofigr.init()) if no publisher was explicitly provided. This matches the
+            # R reproducible() behavior, where publish() is always available inside the sandbox.
             extra = {"FindByName": FindByName, "ApiId": ApiId}
-            effective_publisher = publisher
-            if effective_publisher is None:
-                try:
-                    from gofigr.jupyter import get_extension
-                    ext = get_extension()
-                    if getattr(ext, "publisher", None) is not None:
-                        effective_publisher = ext.publisher
-                except Exception:  # pylint: disable=broad-exception-caught
-                    pass
+            effective_publisher = publisher or getattr(get_session(), "publisher", None)
             if effective_publisher is not None:
                 extra["publish"] = effective_publisher.publish
 
